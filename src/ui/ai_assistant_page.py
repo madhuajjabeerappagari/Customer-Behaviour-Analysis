@@ -164,67 +164,21 @@ def render_ai_assistant_page(
     )
 
     # --- TAB 1: MULTI-TURN CHATBOT ---
-    with tab_chat:
-        if "llm_chat_history" not in st.session_state:
-            st.session_state["llm_chat_history"] = []
+    if "llm_chat_history" not in st.session_state:
+        st.session_state["llm_chat_history"] = []
 
+    clicked_q = None
+    inline_prompt = None
+
+    with tab_chat:
         # Suggested questions grid
         with st.expander("Suggested Questions (click to ask)", expanded=len(st.session_state["llm_chat_history"]) == 0):
             s_cols = st.columns(2)
-            clicked_q = None
             for idx, sq in enumerate(SUGGESTED_QUESTIONS):
                 if s_cols[idx % 2].button(sq, key=f"llm_sq_{idx}", width="stretch"):
                     clicked_q = sq
 
-        # User input box + explicit Send button + Clear Chat button
-        in_col, send_col, clear_col = st.columns([4.2, 0.9, 0.9])
-        with in_col:
-            typed_q = st.text_input(
-                "Ask a question about your customers, sales, ML models, or retention",
-                placeholder="e.g., Which customer segment generates the highest revenue and why?",
-                label_visibility="collapsed",
-                key="llm_text_input",
-            )
-        with send_col:
-            send_clicked = st.button("Send", type="primary", width="stretch", key="llm_send_btn")
-        with clear_col:
-            if st.button("Clear Chat", width="stretch", key="llm_clear_btn"):
-                st.session_state["llm_chat_history"] = []
-                st.rerun()
-
-        chat_bar_q = st.chat_input("Or ask a follow-up question here...")
-        prompt = clicked_q or (typed_q if send_clicked and typed_q.strip() else None) or chat_bar_q
-
-        if prompt:
-            prior_messages = [
-                {"role": m["role"], "content": m["content"]}
-                for m in st.session_state["llm_chat_history"]
-            ]
-            st.session_state["llm_chat_history"].append({"role": "user", "content": prompt})
-
-            with st.spinner("Analyzing verified metrics & generating Gemini response..."):
-                reply = assistant.ask(
-                    question=prompt,
-                    context=context,
-                    chat_history=prior_messages,
-                )
-            st.session_state["llm_chat_history"].append(
-                {
-                    "role": "assistant",
-                    "content": reply.answer,
-                    "ok": reply.ok,
-                    "model": reply.model,
-                    "provider": reply.provider,
-                    "latency_ms": reply.latency_ms,
-                    "sources_used": reply.sources_used,
-                    "usage": reply.usage,
-                }
-            )
-            if callable(on_audit):
-                on_audit("AI_ASSISTANT_QUERY", {"model": selected_model, "ok": reply.ok, "error_type": reply.error_type})
-            st.rerun()
-
-        # Render chat history newest-to-bottom naturally
+        # Render chat history chronologically above input bar
         for msg in st.session_state["llm_chat_history"]:
             with st.chat_message(msg["role"]):
                 if msg["role"] == "assistant" and not msg.get("ok", True):
@@ -242,6 +196,24 @@ def render_ai_assistant_page(
                             with st.expander("Verified Data Sources"):
                                 for src in msg["sources_used"]:
                                     st.write(f"- {src}")
+
+        # Always-visible inline form + Clear Chat inside tab flow
+        with st.form("llm_chat_inline_form", clear_on_submit=True):
+            in_col, send_col = st.columns([5, 1])
+            typed_q = in_col.text_input(
+                "Ask a question about your customers, sales, ML models, or retention",
+                placeholder="e.g., Which customer segment generates the highest revenue and why?",
+                label_visibility="collapsed",
+                key="llm_text_input",
+            )
+            send_clicked = send_col.form_submit_button("Send", type="primary", width="stretch")
+            if send_clicked and typed_q and typed_q.strip():
+                inline_prompt = typed_q.strip()
+
+        if st.session_state["llm_chat_history"]:
+            if st.button("Clear Chat", key="llm_clear_btn"):
+                st.session_state["llm_chat_history"] = []
+                st.rerun()
 
     # --- TAB 2: ONE-CLICK AI INTELLIGENCE GENERATORS ---
     with tab_gen:
@@ -348,3 +320,38 @@ def render_ai_assistant_page(
             "grounds every Gemini response — no raw database write access is granted."
         )
         st.code(context_to_prompt_text(context)[:12000], language="json")
+
+    # Top-level st.chat_input() rendered OUTSIDE tabs so Streamlit anchors it properly at the bottom
+    chat_bar_q = st.chat_input(
+        "Ask the Customer Intelligence AI Assistant (follow-ups supported)...",
+        key="llm_bottom_chat_input",
+    )
+    prompt = clicked_q or inline_prompt or (chat_bar_q.strip() if chat_bar_q and chat_bar_q.strip() else None)
+    if prompt:
+        prior_messages = [
+            {"role": m["role"], "content": m["content"]}
+            for m in st.session_state["llm_chat_history"]
+        ]
+        st.session_state["llm_chat_history"].append({"role": "user", "content": prompt})
+
+        with st.spinner("Analyzing verified metrics & generating Gemini response..."):
+            reply = assistant.ask(
+                question=prompt,
+                context=context,
+                chat_history=prior_messages,
+            )
+        st.session_state["llm_chat_history"].append(
+            {
+                "role": "assistant",
+                "content": reply.answer,
+                "ok": reply.ok,
+                "model": reply.model,
+                "provider": reply.provider,
+                "latency_ms": reply.latency_ms,
+                "sources_used": reply.sources_used,
+                "usage": reply.usage,
+            }
+        )
+        if callable(on_audit):
+            on_audit("AI_ASSISTANT_QUERY", {"model": selected_model, "ok": reply.ok, "error_type": reply.error_type})
+        st.rerun()

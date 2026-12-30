@@ -415,15 +415,39 @@ def render_anomaly_page(df: Optional[pd.DataFrame], currency: str) -> None:
 
 
 def render_bi_assistant_page(df: Optional[pd.DataFrame], db: DatabaseManager, currency: str) -> None:
-    """Safe natural-language Business Intelligence Assistant (no arbitrary user SQL)."""
+    """Safe natural-language Business Intelligence Assistant (SQLite BI + optional Gemini AI)."""
+    from src.ai import CustomerIntelligenceAssistant, GeminiProvider, build_analytics_context
+
     st.title("🤖 AI Business Intelligence Assistant")
     st.caption(
         "Ask business questions in plain English. Every answer is computed strictly from "
-        "parameterized SQLite queries and real analytics models — zero hallucinated results."
+        "parameterized read-only SQLite queries and real analytics models — zero hallucinated results."
     )
 
     if "bi_chat_history" not in st.session_state:
         st.session_state["bi_chat_history"] = []
+
+    provider = GeminiProvider()
+    llm_ready = provider.is_configured()
+
+    # Engine mode selector (keeps verified SQLite BI working even without a Gemini key)
+    mode_col, status_col = st.columns([2.2, 1.8])
+    with mode_col:
+        engine_mode = st.radio(
+            "Answer Engine",
+            options=["SQLite BI Engine (Instant)", "Gemini LLM (Grounded AI)"],
+            index=0,
+            horizontal=True,
+            key="bi_engine_mode",
+        )
+    with status_col:
+        st.write("")
+        if llm_ready:
+            st.success(f"Gemini ready (`{provider.model}`)")
+        elif engine_mode == "Gemini LLM (Grounded AI)":
+            st.error("Gemini API key missing — configure `[gemini] api_key` in Streamlit Secrets.")
+        else:
+            st.info("SQLite BI active · Add Gemini API key in Secrets for LLM explanations.")
 
     st.markdown("#### Quick Question Suggestions")
     q_cols = st.columns(3)
@@ -432,37 +456,102 @@ def render_bi_assistant_page(df: Optional[pd.DataFrame], db: DatabaseManager, cu
         if q_cols[idx % 3].button(q_text, key=f"preset_q_{idx}", width="stretch"):
             clicked_prompt = q_text
 
-    user_input = st.chat_input("Ask about revenue, customers, products, RFM, CLV, churn, rules, or anomalies...")
-    prompt = clicked_prompt or user_input
-
-    if prompt:
-        reply = answer_business_question(
-            question=prompt,
-            db=db,
-            df=df,
-            rfm_df=st.session_state.get("rfm_df"),
-            seg_result=st.session_state.get("seg_result"),
-            clv_result=st.session_state.get("clv_result"),
-            churn_result=st.session_state.get("churn_result"),
-            mba_result=st.session_state.get("mba_result"),
-            anomaly_result=st.session_state.get("anomaly_result"),
-            currency=currency,
-        )
-        st.session_state["bi_chat_history"].append({"question": prompt, "reply": reply})
-
+    # Display conversation history clearly above the visible input controls
     if st.session_state["bi_chat_history"]:
-        if st.button("Clear Conversation"):
+        hdr_l, hdr_r = st.columns([4, 1])
+        hdr_l.markdown("#### Conversation")
+        if hdr_r.button("Clear Conversation", key="bi_clear_btn", width="stretch"):
             st.session_state["bi_chat_history"] = []
             st.rerun()
 
-    for turn in reversed(st.session_state["bi_chat_history"]):
-        with st.chat_message("user"):
-            st.write(turn["question"])
-        with st.chat_message("assistant"):
-            st.markdown(turn["reply"]["answer"])
-            if turn["reply"].get("dataframe") is not None:
-                st.dataframe(turn["reply"]["dataframe"], width="stretch", hide_index=True)
-            st.caption(f"Source: `{turn['reply']['source']}`")
+        for turn in st.session_state["bi_chat_history"]:
+            with st.chat_message("user"):
+                st.write(turn["question"])
+            with st.chat_message("assistant"):
+                reply = turn["reply"]
+                if reply.get("is_error"):
+                    st.error(reply["answer"])
+                else:
+                    st.markdown(reply["answer"])
+                if reply.get("dataframe") is not None:
+                    st.dataframe(reply["dataframe"], width="stretch", hide_index=True)
+                st.caption(f"Source: `{reply['source']}`")
+
+    # Always-visible inline message submission form inside main page flow
+    # (prevents missing input on Streamlit Cloud / narrow iframes / scrolled viewports)
+    st.markdown("#### Ask a Business Question")
+    with st.form("bi_assistant_inline_form", clear_on_submit=True):
+        in_col, btn_col = st.columns([5, 1])
+        inline_text = in_col.text_input(
+            "Ask about revenue, customers, products, RFM, CLV, churn, rules, or anomalies",
+            placeholder="e.g., What is our total revenue, customers, and average order value?",
+            label_visibility="collapsed",
+            key="bi_inline_question_input",
+        )
+        inline_submit = btn_col.form_submit_button("Send", type="primary", width="stretch")
+
+    # Also render pinned bottom chat_input at top-level (never hidden inside tabs)
+    chat_bar_input = st.chat_input(
+        "Ask about revenue, customers, products, RFM, CLV, churn, rules, or anomalies...",
+        key="bi_bottom_chat_input",
+    )
+
+    prompt = (
+        clicked_prompt
+        or (inline_text.strip() if inline_submit and inline_text and inline_text.strip() else None)
+        or (chat_bar_input.strip() if chat_bar_input and chat_bar_input.strip() else None)
+    )
+
+    if prompt:
+        if engine_mode == "Gemini LLM (Grounded AI)":
+            assistant = CustomerIntelligenceAssistant(provider=provider)
+            context = build_analytics_context(
+                db=db,
+                df=df,
+                rfm_df=st.session_state.get("rfm_df"),
+                seg_result=st.session_state.get("seg_result"),
+                clv_result=st.session_state.get("clv_result"),
+                churn_result=st.session_state.get("churn_result"),
+                mba_result=st.session_state.get("mba_result"),
+                anomaly_result=st.session_state.get("anomaly_result"),
+                currency=currency,
+            )
+            prior = []
+            for t in st.session_state["bi_chat_history"]:
+                prior.append({"role": "user", "content": t["question"]})
+                if not t["reply"].get("is_error"):
+                    prior.append({"role": "assistant", "content": t["reply"]["answer"]})
+
+            with st.spinner("Querying verified analytics & generating Gemini AI response..."):
+                llm_reply = assistant.ask(question=prompt, context=context, chat_history=prior)
+            reply = {
+                "intent": "llm_response" if llm_reply.ok else llm_reply.error_type,
+                "answer": llm_reply.answer,
+                "dataframe": None,
+                "source": (
+                    f"Google Gemini ({llm_reply.model}) · {', '.join(llm_reply.sources_used[:3])}"
+                    if llm_reply.ok
+                    else f"Gemini AI ({llm_reply.error_type})"
+                ),
+                "is_error": not llm_reply.ok,
+            }
+        else:
+            reply = answer_business_question(
+                question=prompt,
+                db=db,
+                df=df,
+                rfm_df=st.session_state.get("rfm_df"),
+                seg_result=st.session_state.get("seg_result"),
+                clv_result=st.session_state.get("clv_result"),
+                churn_result=st.session_state.get("churn_result"),
+                mba_result=st.session_state.get("mba_result"),
+                anomaly_result=st.session_state.get("anomaly_result"),
+                currency=currency,
+            )
+            reply["is_error"] = reply.get("intent") in {"blocked_sql", "empty"}
+
+        st.session_state["bi_chat_history"].append({"question": prompt, "reply": reply})
+        st.rerun()
 
 
 def render_customer_drilldown_page(df: Optional[pd.DataFrame], db: DatabaseManager, currency: str) -> None:

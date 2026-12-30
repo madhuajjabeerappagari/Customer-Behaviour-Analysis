@@ -13,8 +13,19 @@ def inject_dashboard_styles() -> None:
         <style>
             .block-container {
                 padding-top: 1.4rem;
-                padding-bottom: 2.5rem;
+                padding-bottom: 5.5rem;
                 max-width: 1320px;
+            }
+            /* Keep bottom chat input bar clearly visible above Streamlit Cloud overlays */
+            div[data-testid="stBottom"] {
+                background: #F4F6FB;
+                border-top: 1px solid #E2E8F0;
+                padding-bottom: 0.45rem;
+                z-index: 90;
+            }
+            div[data-testid="stChatInput"] {
+                max-width: 1200px;
+                margin: 0 auto;
             }
             section[data-testid="stSidebar"] {
                 background: linear-gradient(180deg, #0F172A 0%, #1E1B4B 100%);

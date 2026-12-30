@@ -153,3 +153,8 @@ streamlit run app.py
 ```
 
 Open `http://localhost:8501` in your browser.
+
+## Live Demo
+
+[Open Customer Behaviour Analysis Dashboard](https://customer-behaviour-analysis-madhu.streamlit.app/)
+

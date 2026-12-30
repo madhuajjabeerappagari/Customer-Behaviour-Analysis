@@ -14,6 +14,7 @@ import streamlit as st
 
 from src.auth import (
     AuthService,
+    clear_user_session,
     get_allowed_pages,
     has_permission,
 )
@@ -32,6 +33,7 @@ from src.ui.admin_pages import (
     render_access_denied,
     render_admin_dashboard_page,
     render_audit_logs_page,
+    render_change_password_page,
     render_dataset_admin_page,
     render_login_page,
     render_model_admin_page,
@@ -49,6 +51,7 @@ from src.ui.advanced_pages import (
     render_forecasting_page,
     render_model_monitoring_page,
 )
+from src.ui.ai_assistant_page import render_ai_assistant_page
 from src.ui.pages import (
     render_customer_analytics_page,
     render_dataset_management_page,
@@ -75,6 +78,7 @@ NAV_PAGES = [
     "🚨 Anomaly Detection",
     "🛒 Market Basket Analysis",
     "✨ AI Recommendations",
+    "🧠 Customer Intelligence AI",
     "🤖 AI BI Assistant",
     "👤 Customer Drill-Down",
     "📡 Model Monitoring",
@@ -251,10 +255,13 @@ def render_sidebar(
             unsafe_allow_html=True,
         )
 
+        if st.button("🔑 Change Password", width="stretch", key="change_pw_btn"):
+            st.session_state["show_change_password"] = True
+            st.rerun()
+
         if st.button("Sign Out", width="stretch", key="logout_btn"):
             auth_service.logout(user)
-            for k in ["auth_user", "app_mode", "workspace_mode_switch"]:
-                st.session_state.pop(k, None)
+            clear_user_session(st.session_state)
             st.rerun()
 
     return mode, page, currency, filtered_df, is_filtered
@@ -282,19 +289,20 @@ def main() -> None:
         if user is not None:
             if auth_service.is_session_expired(user):
                 auth_service.logout(user)
-                st.session_state.pop("auth_user", None)
+                clear_user_session(st.session_state)
                 st.warning("Your session expired due to inactivity. Please sign in again.")
                 user = None
             else:
                 # Refresh active role/status from SQLite so deactivation takes immediate effect.
                 fresh = repo.get_user_by_id(int(user["user_id"]))
                 if fresh is None or not bool(fresh["is_active"]):
-                    st.session_state.pop("auth_user", None)
+                    clear_user_session(st.session_state)
                     st.error("Your account is no longer active.")
                     user = None
                 else:
                     user["role_name"] = str(fresh["role_name"])
                     user["is_active"] = bool(fresh["is_active"])
+                    user["must_change_password"] = bool(fresh["must_change_password"])
                     user["last_activity_at"] = datetime.now(timezone.utc).isoformat()
                     st.session_state["auth_user"] = user
 
@@ -306,6 +314,16 @@ def main() -> None:
         mode, selected_page, currency, view_df, is_filtered = render_sidebar(
             user, auth_service, repo, raw_active_df, db
         )
+
+        # Self-service password change view for any authenticated user
+        if st.session_state.get("show_change_password", False):
+            render_change_password_page(user, auth_service)
+            return
+
+        if user.get("must_change_password"):
+            st.warning(
+                "Please update your temporary password using **🔑 Change Password** in the sidebar."
+            )
 
         # --- ADMIN CONSOLE ROUTES ---
         if mode == "Admin Console":
@@ -357,6 +375,20 @@ def main() -> None:
                 render_market_basket_page(view_df)
             elif selected_page == "✨ AI Recommendations":
                 render_recommendations_page(view_df, currency)
+            elif selected_page == "🧠 Customer Intelligence AI":
+                render_ai_assistant_page(
+                    view_df,
+                    db,
+                    currency,
+                    on_audit=lambda action, details: repo.log_audit_event(
+                        str(user["username"]),
+                        str(user["role_name"]),
+                        action,
+                        resource="llm_assistant",
+                        status="SUCCESS" if details.get("ok", True) else "FAILURE",
+                        details=details,
+                    ),
+                )
             elif selected_page == "🤖 AI BI Assistant":
                 render_bi_assistant_page(view_df, db, currency)
             elif selected_page == "👤 Customer Drill-Down":

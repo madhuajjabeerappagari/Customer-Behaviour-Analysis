@@ -22,6 +22,9 @@ reportlab>=4.1.0
 # Security & Authentication (Argon2id password hashing)
 argon2-cffi>=23.1.0
 
+# LLM Integration (Google Gemini API)
+google-genai>=1.0.0
+
 # Utilities & HTTP (for optional genuine UCI dataset download)
 requests>=2.31.0
 

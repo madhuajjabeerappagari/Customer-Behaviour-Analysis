@@ -3,8 +3,9 @@
 from datetime import datetime, timedelta, timezone
 import os
 import re
+import sqlite3
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, MutableMapping, Optional, Tuple
 
 from src.auth.security import (
     generate_session_id,
@@ -60,6 +61,7 @@ PAGE_REQUIRED_PERMISSION: Dict[str, str] = {
     "🚨 Anomaly Detection": "ml:run",
     "🛒 Market Basket Analysis": "ml:run",
     "✨ AI Recommendations": "ml:run",
+    "🧠 Customer Intelligence AI": "bi:query",
     "🤖 AI BI Assistant": "bi:query",
     "👤 Customer Drill-Down": "ml:run",
     "📡 Model Monitoring": "ml:run",
@@ -70,6 +72,36 @@ PAGE_REQUIRED_PERMISSION: Dict[str, str] = {
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _USERNAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{3,32}$")
+
+# All user-specific session keys wiped on logout / expiry / deactivation.
+USER_SESSION_KEYS: Tuple[str, ...] = (
+    "auth_user",
+    "app_mode",
+    "workspace_mode_switch",
+    "admin_nav_radio",
+    "analytics_nav_radio",
+    "show_change_password",
+    "llm_chat_history",
+    "llm_last_generator",
+    "llm_cust_explain",
+    "bi_chat_history",
+    "active_df",
+    "last_cleaning_report",
+    "rfm_df",
+    "seg_result",
+    "clv_result",
+    "churn_result",
+    "mba_result",
+    "anomaly_result",
+    "cf_model",
+    "latest_pdf_bytes",
+)
+
+
+def clear_user_session(session_state: MutableMapping[str, object]) -> None:
+    """Remove all user-specific session data (auth, AI chat history, cached data & ML results)."""
+    for key in USER_SESSION_KEYS:
+        session_state.pop(key, None)
 
 
 def has_permission(user: Optional[Dict[str, object]], permission: str) -> bool:
@@ -233,15 +265,20 @@ class AuthService:
 
         if self.repo.get_user_by_username(clean_username) is not None:
             raise ValueError(f"Username '{clean_username}' already exists.")
+        if self.repo.get_user_by_email(clean_email) is not None:
+            raise ValueError(f"Email '{clean_email}' is already registered.")
 
-        user_id = self.repo.create_user_record(
-            username=clean_username,
-            email=clean_email,
-            full_name=full_name.strip() or clean_username,
-            password_hash=hash_password(password),
-            role_name=clean_role,
-            is_active=is_active,
-        )
+        try:
+            user_id = self.repo.create_user_record(
+                username=clean_username,
+                email=clean_email,
+                full_name=full_name.strip() or clean_username,
+                password_hash=hash_password(password),
+                role_name=clean_role,
+                is_active=is_active,
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("Username or email address is already registered.") from exc
         self.repo.log_audit_event(
             str(actor["username"]),
             str(actor["role_name"]),
@@ -251,6 +288,130 @@ class AuthService:
             details={"email": clean_email, "role": clean_role, "is_active": is_active},
         )
         return user_id
+
+    def register_user(
+        self,
+        full_name: str,
+        username: str,
+        email: str,
+        password: str,
+        confirm_password: str,
+    ) -> int:
+        """Public self-service user registration.
+
+        Security guarantees:
+        - Accepts NO role argument; ALWAYS assigns least-privilege role 'VIEWER'.
+        - Validates full name, username, email, confirmation, and password complexity.
+        - Rejects duplicate usernames and emails (case-insensitive).
+        - Hashes password with Argon2id and never records plaintext passwords in audit logs.
+        """
+        clean_full_name = (full_name or "").strip()
+        clean_username = (username or "").strip().lower()
+        clean_email = (email or "").strip().lower()
+
+        if len(clean_full_name) < 2 or len(clean_full_name) > 80:
+            raise ValueError("Full name must be between 2 and 80 characters.")
+        if not _USERNAME_RE.match(clean_username):
+            raise ValueError("Username must be 3–32 characters (letters, numbers, _, ., -).")
+        if not _EMAIL_RE.match(clean_email):
+            raise ValueError("Please enter a valid email address.")
+        if not password or not confirm_password:
+            raise ValueError("Password and confirm password are required.")
+        if password != confirm_password:
+            raise ValueError("Password and confirm password do not match.")
+        pw_errors = validate_password_strength(password)
+        if pw_errors:
+            raise ValueError("Weak password: " + " ".join(pw_errors))
+
+        if self.repo.get_user_by_username(clean_username) is not None:
+            self.repo.log_audit_event(
+                clean_username, "ANONYMOUS", "REGISTRATION_REJECTED",
+                resource=f"user:{clean_username}", status="FAILURE",
+                details={"reason": "duplicate_username"},
+            )
+            raise ValueError(f"Username '{clean_username}' is already taken.")
+        if self.repo.get_user_by_email(clean_email) is not None:
+            self.repo.log_audit_event(
+                clean_username, "ANONYMOUS", "REGISTRATION_REJECTED",
+                resource=f"email:{clean_email}", status="FAILURE",
+                details={"reason": "duplicate_email"},
+            )
+            raise ValueError(f"Email '{clean_email}' is already registered.")
+
+        # Hardcoded least-privilege role prevents any role escalation during self-registration.
+        assigned_role = "VIEWER"
+        try:
+            user_id = self.repo.create_user_record(
+                username=clean_username,
+                email=clean_email,
+                full_name=clean_full_name,
+                password_hash=hash_password(password),
+                role_name=assigned_role,
+                is_active=True,
+                must_change_password=False,
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("Username or email address is already registered.") from exc
+
+        self.repo.log_audit_event(
+            actor_username=clean_username,
+            actor_role=assigned_role,
+            action="USER_SELF_REGISTERED",
+            resource=f"user:{clean_username}",
+            status="SUCCESS",
+            details={"email": clean_email, "assigned_role": assigned_role},
+        )
+        logger.info("New user self-registered: username=%s role=%s", clean_username, assigned_role)
+        return user_id
+
+    def change_own_password(
+        self,
+        actor: Dict[str, object],
+        current_password: str,
+        new_password: str,
+        confirm_password: str,
+    ) -> None:
+        """Allow any active authenticated user to securely change their own password."""
+        if not actor or not actor.get("user_id") or not actor.get("is_active", False):
+            raise PermissionError("You must be signed in as an active user to change your password.")
+
+        user_row = self.repo.get_user_by_id(int(actor["user_id"]))
+        if user_row is None or not bool(user_row.get("is_active", 0)):
+            raise PermissionError("Account not found or deactivated.")
+
+        if not current_password:
+            raise ValueError("Please enter your current password.")
+        if not verify_password(current_password, str(user_row["password_hash"])):
+            self.repo.log_audit_event(
+                str(user_row["username"]),
+                str(user_row["role_name"]),
+                "PASSWORD_CHANGE_FAILED",
+                resource=f"user:{user_row['username']}",
+                status="FAILURE",
+                details={"reason": "incorrect_current_password"},
+            )
+            raise ValueError("Current password is incorrect.")
+        if new_password != confirm_password:
+            raise ValueError("New password and confirmation do not match.")
+        if new_password == current_password:
+            raise ValueError("New password must be different from your current password.")
+        pw_errors = validate_password_strength(new_password)
+        if pw_errors:
+            raise ValueError("Weak password: " + " ".join(pw_errors))
+
+        self.repo.update_user_record(
+            user_id=int(user_row["user_id"]),
+            password_hash=hash_password(new_password),
+            must_change_password=False,
+        )
+        self.repo.log_audit_event(
+            str(user_row["username"]),
+            str(user_row["role_name"]),
+            "SELF_PASSWORD_CHANGED",
+            resource=f"user:{user_row['username']}",
+            status="SUCCESS",
+        )
+        logger.info("User changed own password: username=%s", user_row["username"])
 
     def update_user(
         self,
@@ -273,8 +434,13 @@ class AuthService:
 
         if new_role not in ALL_ROLES:
             raise ValueError(f"Invalid role '{new_role}'.")
-        if email is not None and not _EMAIL_RE.match(email.strip().lower()):
-            raise ValueError("Invalid email address.")
+        if email is not None:
+            clean_email = email.strip().lower()
+            if not _EMAIL_RE.match(clean_email):
+                raise ValueError("Invalid email address.")
+            existing_email = self.repo.get_user_by_email(clean_email)
+            if existing_email is not None and int(existing_email["user_id"]) != int(target_user_id):
+                raise ValueError(f"Email '{clean_email}' is already registered to another account.")
 
         # Protect the last active administrator from demotion or deactivation.
         is_target_active_admin = str(target["role_name"]) == "ADMIN" and bool(target["is_active"])

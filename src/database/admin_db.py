@@ -220,6 +220,14 @@ class AdminRepository:
             ).fetchone()
             return dict(row) if row else None
 
+    def get_user_by_email(self, email: str) -> Optional[Dict[str, object]]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE LOWER(email) = LOWER(?)",
+                (str(email).strip(),),
+            ).fetchone()
+            return dict(row) if row else None
+
     def get_user_by_id(self, user_id: int) -> Optional[Dict[str, object]]:
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM users WHERE user_id = ?", (int(user_id),)).fetchone()

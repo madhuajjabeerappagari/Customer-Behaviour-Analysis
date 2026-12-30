@@ -8,10 +8,11 @@ Every KPI, cohort matrix, CLV forecast, churn probability, sales forecast, anoma
 
 ---
 
-## Key Platform Capabilities (17 Interactive Pages)
+## Key Platform Capabilities (18 Analytics Pages + 6 Admin Console Pages)
 
 | Category | Module / Page | Core Capabilities |
 | --- | --- | --- |
+| **LLM AI Assistant** | **Customer Intelligence AI** | Real **Google Gemini API** (`google-genai`) chatbot grounded strictly in verified SQLite & ML outputs, multi-turn history, suggested questions, Business Insights Generator, Customer Behaviour Explainer, Marketing & Retention Playbooks |
 | **Executive BI** | Executive Overview | Global sidebar filters (Date, Country, Product), KPI cards, MoM revenue & customer growth indicators, monthly/yearly comparisons |
 | **Descriptive Analytics** | Customer Analytics | Revenue trends, purchase frequency buckets, repeat vs one-time buyers, top products/countries, day-hour order heatmap |
 | **Retention** | Cohort & Retention Analysis | Monthly acquisition cohorts, interactive retention % heatmap, new vs returning customer split, purchase lifecycle stages |
@@ -153,6 +154,54 @@ streamlit run app.py
 ```
 
 Open `http://localhost:8501` in your browser.
+
+---
+
+## Customer Intelligence AI Assistant (Google Gemini LLM)
+
+### Architecture
+
+```text
+Streamlit UI (src/ui/ai_assistant_page.py)
+        ↓
+AI Assistant Service (src/ai/assistant_service.py)
+        ↓
+Modular LLM Provider (src/ai/llm_provider.py — Google Gemini via google-genai)
+        ↓
+Analytics Context Builder (src/ai/context_builder.py)
+        ↓
+Existing Python ML Models + Read-Only Parameterized SQLite Queries
+        ↓
+Grounded AI Response (ML predictions separated from AI explanations)
+```
+
+### Streamlit Secrets Configuration
+
+**On Streamlit Community Cloud** (`https://customer-behaviour-analysis-madhu.streamlit.app/`):
+1. Go to **App Settings → Secrets**.
+2. Paste (never commit real keys to GitHub):
+
+```toml
+[gemini]
+api_key = "YOUR_GOOGLE_GEMINI_API_KEY"
+model = "gemini-3.6-flash"
+timeout_seconds = 30
+max_retries = 2
+```
+
+**Locally (Windows PowerShell):**
+Copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` (gitignored) and add your key, or run:
+
+```powershell
+$env:GEMINI_API_KEY = "YOUR_GOOGLE_GEMINI_API_KEY"
+streamlit run app.py
+```
+
+### Security Guarantees
+- API keys are never hardcoded or exposed in logs/error messages (scrubbed automatically).
+- Arbitrary SQL and database mutation requests are strictly blocked before reaching the LLM.
+- If the Gemini API key is missing, the UI degrades gracefully and displays setup instructions without returning fabricated responses.
+
 
 ## Live Demo
 

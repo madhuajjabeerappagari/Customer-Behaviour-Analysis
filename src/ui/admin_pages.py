@@ -159,48 +159,113 @@ def render_login_page(auth_service: AuthService, repo: AdminRepository) -> None:
             unsafe_allow_html=True,
         )
 
-        if not has_admin:
-            st.warning(
-                "**Initial Admin Setup Required** — No active `ADMIN` account exists yet. "
-                "For security, this application never uses hardcoded default passwords."
-            )
-            with st.expander("How to configure the initial Admin account securely", expanded=True):
-                st.markdown(
-                    """
-                    **Option A — PowerShell Environment Variables (Recommended):**
-                    ```powershell
-                    $env:CBA_ADMIN_USERNAME = "admin"
-                    $env:CBA_ADMIN_EMAIL = "admin@example.com"
-                    $env:CBA_ADMIN_PASSWORD = "YourStrong!Password1"
-                    streamlit run app.py
-                    ```
+        tab_signin, tab_signup = st.tabs(["🔐 Sign In", "📝 Sign Up"])
 
-                    **Option B — Interactive Hidden CLI Setup:**
-                    ```powershell
-                    python -m src.auth.setup_admin
-                    ```
-
-                    **Option C — Streamlit Secrets (`.streamlit/secrets.toml`, gitignored):**
-                    Copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and set your credentials.
-                    """
+        with tab_signin:
+            if not has_admin:
+                st.warning(
+                    "**Initial Admin Setup Required** — No active `ADMIN` account exists yet. "
+                    "For security, this application never uses hardcoded default passwords."
                 )
-            return
+                with st.expander("How to configure the initial Admin account securely", expanded=True):
+                    st.markdown(
+                        """
+                        **Option A — PowerShell Environment Variables (Recommended):**
+                        ```powershell
+                        $env:CBA_ADMIN_USERNAME = "admin"
+                        $env:CBA_ADMIN_EMAIL = "admin@example.com"
+                        $env:CBA_ADMIN_PASSWORD = "YourStrong!Password1"
+                        streamlit run app.py
+                        ```
 
-        with st.form("login_form", clear_on_submit=True):
-            username = st.text_input("Username", placeholder="Enter your username")
-            password = st.text_input("Password", type="password", placeholder="Enter your password")
-            submitted = st.form_submit_button("Sign In", type="primary", width="stretch")
+                        **Option B — Interactive Hidden CLI Setup:**
+                        ```powershell
+                        python -m src.auth.setup_admin
+                        ```
 
-        if submitted:
-            user, err_msg = auth_service.authenticate(username, password)
-            if user is not None:
-                st.session_state["auth_user"] = user
-                st.session_state["app_mode"] = "Analytics Platform"
-                st.rerun()
+                        **Option C — Streamlit Secrets (`.streamlit/secrets.toml`, gitignored):**
+                        Copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and set your credentials.
+                        """
+                    )
             else:
-                st.error(err_msg)
+                with st.form("login_form", clear_on_submit=True):
+                    username = st.text_input("Username", placeholder="Enter your username")
+                    password = st.text_input("Password", type="password", placeholder="Enter your password")
+                    submitted = st.form_submit_button("Sign In", type="primary", width="stretch")
+
+                if submitted:
+                    user, err_msg = auth_service.authenticate(username, password)
+                    if user is not None:
+                        st.session_state["auth_user"] = user
+                        st.session_state["app_mode"] = "Analytics Platform"
+                        st.rerun()
+                    else:
+                        st.error(err_msg)
+
+        with tab_signup:
+            st.info(
+                "Create a new account with read-only **VIEWER** access. "
+                "Elevated roles (`ANALYST` / `ADMIN`) can only be assigned by an Administrator."
+            )
+            with st.form("signup_form", clear_on_submit=False):
+                reg_full_name = st.text_input("Full Name *", placeholder="e.g. Priya Sharma", key="reg_full_name")
+                reg_username = st.text_input("Username *", placeholder="3–32 chars (letters, numbers, _, ., -)", key="reg_username")
+                reg_email = st.text_input("Email *", placeholder="you@example.com", key="reg_email")
+                reg_password = st.text_input("Password *", type="password", placeholder="Min 8 chars, A-Z, a-z, 0-9, symbol", key="reg_password")
+                reg_confirm = st.text_input("Confirm Password *", type="password", placeholder="Re-enter password", key="reg_confirm")
+                reg_submitted = st.form_submit_button("Create Account", type="primary", width="stretch")
+
+            if reg_submitted:
+                try:
+                    auth_service.register_user(
+                        full_name=reg_full_name,
+                        username=reg_username,
+                        email=reg_email,
+                        password=reg_password,
+                        confirm_password=reg_confirm,
+                    )
+                    st.success(
+                        f"Account **`{reg_username.strip().lower()}`** created with **`VIEWER`** access! "
+                        "Switch to the **Sign In** tab to log in."
+                    )
+                except ValueError as exc:
+                    st.error(str(exc))
+                except Exception as exc:
+                    logger.exception("Self-registration failed unexpectedly")
+                    st.error(f"Could not create account: {exc}")
 
         st.caption("Protected with Argon2id password hashing · RBAC · Brute-force throttling · Audit logging")
+
+
+def render_change_password_page(user: Dict[str, object], auth_service: AuthService) -> None:
+    """Self-service password change screen available to every authenticated role."""
+    _render_admin_banner(
+        "Change Your Password",
+        "Update your account password securely. Passwords are hashed with Argon2id and never logged.",
+    )
+    _, col, _ = st.columns([0.6, 1.8, 0.6])
+    with col:
+        if user.get("must_change_password"):
+            st.warning("An administrator has requested that you update your password.")
+
+        with st.form("self_change_password_form", clear_on_submit=True):
+            cur_pw = st.text_input("Current Password *", type="password")
+            new_pw = st.text_input("New Password *", type="password", help="Min 8 chars with uppercase, lowercase, number, and special character.")
+            conf_pw = st.text_input("Confirm New Password *", type="password")
+            submitted = st.form_submit_button("Update Password", type="primary", width="stretch")
+
+        if submitted:
+            try:
+                auth_service.change_own_password(user, cur_pw, new_pw, conf_pw)
+                user["must_change_password"] = False
+                st.session_state["auth_user"] = user
+                st.success("Your password has been updated securely.")
+            except (ValueError, PermissionError) as exc:
+                st.error(str(exc))
+
+        if st.button("← Back to Dashboard", key="back_from_pw_btn"):
+            st.session_state["show_change_password"] = False
+            st.rerun()
 
 
 def _backup_active_dataset(actor_username: str) -> str:
@@ -686,7 +751,7 @@ def render_audit_logs_page(user: Dict[str, object], repo: AdminRepository) -> No
         actor_f = f1.text_input("Filter by actor username")
         action_f = f2.selectbox(
             "Filter by action",
-            ["ALL", "LOGIN_SUCCESS", "LOGIN_FAILURE", "LOGIN_BLOCKED", "LOGOUT", "USER_CREATED", "USER_UPDATED", "ROLE_CHANGED", "USER_ACTIVATED", "USER_DEACTIVATED", "PASSWORD_RESET", "LAST_ADMIN_PROTECTION", "DATASET_UPLOADED", "MODEL_RETRAINED", "REPORT_EXPORTED", "SETTING_UPDATED", "INITIAL_ADMIN_CREATED"],
+            ["ALL", "LOGIN_SUCCESS", "LOGIN_FAILURE", "LOGIN_BLOCKED", "LOGOUT", "USER_SELF_REGISTERED", "REGISTRATION_REJECTED", "USER_CREATED", "USER_UPDATED", "ROLE_CHANGED", "USER_ACTIVATED", "USER_DEACTIVATED", "PASSWORD_RESET", "SELF_PASSWORD_CHANGED", "PASSWORD_CHANGE_FAILED", "LAST_ADMIN_PROTECTION", "DATASET_UPLOADED", "MODEL_RETRAINED", "REPORT_EXPORTED", "SETTING_UPDATED", "AI_ASSISTANT_QUERY", "AI_GENERATOR_RUN", "AI_CUSTOMER_EXPLAIN", "INITIAL_ADMIN_CREATED"],
         )
         status_f = f3.selectbox("Filter by status", ["ALL", "SUCCESS", "FAILURE", "DENIED"])
         logs_df = repo.get_audit_logs(limit=300, action_filter=action_f, actor_filter=actor_f, status_filter=status_f)

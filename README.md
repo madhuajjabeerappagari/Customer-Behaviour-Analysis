@@ -156,5 +156,56 @@ Open `http://localhost:8501` in your browser.
 
 ## Live Demo
 
-[Open Customer Behaviour Analysis Dashboard](https://customer-behaviour-analysis-madhu.streamlit.app/)
+[Open Customer Behaviour Analysis Dashboard](https://customer-behaviour-analysis-madhu.streamlit.app/)## Dashboard Screenshots
+
+### Executive Overview
+![Executive Overview](screenshots/executive-overview.png)
+
+### Customer Analytics
+![Customer Analytics](screenshots/customer-analytics.png)
+
+### Cohort & Retention
+![Cohort & Retention](screenshots/cohort-retention.png)
+
+### RFM Analysis
+![RFM Analysis](screenshots/rfm-analysis.png)
+
+### Customer Segmentation
+![Customer Segmentation](screenshots/customer-segmentation.png)
+
+### CLV Prediction
+![CLV Prediction](screenshots/clv-prediction.png)
+
+### Churn Prediction
+![Churn Prediction](screenshots/churn-prediction.png)
+
+### Sales Forecasting
+![Sales Forecasting](screenshots/sales-forecasting.png)
+
+### Anomaly Detection
+![Anomaly Detection](screenshots/anomaly-detection.png)
+
+### Market Basket Analysis
+![Market Basket Analysis](screenshots/market-basket-analysis.png)
+
+### AI Recommendations
+![AI Recommendations](screenshots/ai-recommendations.png)
+
+### AI BI Assistant
+![AI BI Assistant](screenshots/ai-bi-assistant.png)
+
+### Customer Drill-Down
+![Customer Drill-Down](screenshots/customer-drill-down.png)
+
+### Model Monitoring
+![Model Monitoring](screenshots/model-monitoring.png)
+
+### Dataset Management
+![Dataset Management](screenshots/dataset-management.png)
+
+### Reports & Exports
+![Reports & Exports](screenshots/reports-exports.png)
+
+### About Project
+![About Project](screenshots/about-project.png)
 
